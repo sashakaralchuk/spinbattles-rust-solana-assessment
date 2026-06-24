@@ -34,6 +34,13 @@ pub async fn authorize_claim_signature(
     battle_id: &str,
 ) -> Result<(String, String, String, i64), AppError> {
     // Step 1: Verify wallet ownership
+    const EXPECTED_WALLET_MESSAGE: &str = "Verify wallet ownership";
+    if wallet_message != EXPECTED_WALLET_MESSAGE {
+        return Err(AppError::BadRequest(
+            "wallet_message must be exactly \"Verify wallet ownership\"".into(),
+        ));
+    }
+
     let verified = crate::services::wallet_service::verify_signature(
         player_address,
         wallet_signature,
@@ -196,4 +203,111 @@ pub async fn get_pending_rewards(
             !history.contains_key(&key)
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+    use std::sync::Arc;
+    use solana_sdk::{signature::Keypair};
+
+    fn test_state() -> Arc<AppState> {
+        Arc::new(AppState::new().expect("AppState::new should not fail in tests"))
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_wallet_message() {
+        let state = test_state();
+        let result = authorize_claim_signature(
+            &state,
+            "11111111111111111111111111111111",
+            "fakesig",
+            "wrong message",
+            "battle_1",
+        )
+        .await;
+
+        match result {
+            Err(AppError::BadRequest(msg)) => {
+                assert!(
+                    msg.contains("Verify wallet ownership"),
+                    "error should mention expected message, got: {msg}"
+                );
+            }
+            other => panic!("expected BadRequest, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_wallet_message() {
+        let state = test_state();
+        let result = authorize_claim_signature(
+            &state,
+            "11111111111111111111111111111111",
+            "fakesig",
+            "",
+            "battle_1",
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(AppError::BadRequest(_))),
+            "empty wallet_message must be rejected"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_valid_message_but_bad_signature() {
+        let state = test_state();
+        let result = authorize_claim_signature(
+            &state,
+            "11111111111111111111111111111111",
+            "not-a-real-signature",
+            "Verify wallet ownership",
+            "battle_1",
+        )
+        .await;
+
+        assert!(
+            matches!(
+                result,
+                Err(AppError::SignatureVerificationFailed) | Err(AppError::BadRequest(_))
+            ),
+            "bad signature must be rejected, got {:?}",
+            result
+        );
+    }
+
+    #[test]
+    fn verify_signature_rejects_wrong_message() {
+        use crate::services::wallet_service::verify_signature;
+        use solana_sdk::signer::Signer;
+
+        let kp = Keypair::new();
+        let address = kp.pubkey().to_string();
+
+        let msg = b"Verify wallet ownership";
+        let sig = kp.sign_message(msg);
+        let sig_b58 = bs58::encode(sig.as_ref()).into_string();
+
+        assert_eq!(
+            verify_signature(&address, &sig_b58, "Verify wallet ownership").unwrap(),
+            true,
+            "valid signature for correct message must verify"
+        );
+
+        assert_eq!(
+            verify_signature(&address, &sig_b58, "Different message").unwrap(),
+            false,
+            "valid signature must not verify against a different message"
+        );
+    }
+
+    #[test]
+    fn verify_signature_rejects_invalid_pubkey() {
+        use crate::services::wallet_service::verify_signature;
+        let result = verify_signature("not-a-pubkey", "fakesig", "Verify wallet ownership");
+        assert_eq!(result.unwrap(), false);
+    }
 }
