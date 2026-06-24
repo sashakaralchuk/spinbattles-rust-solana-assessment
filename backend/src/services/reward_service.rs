@@ -33,7 +33,7 @@ pub async fn authorize_claim_signature(
     wallet_message: &str,
     battle_id: &str,
 ) -> Result<(String, String, String, i64), AppError> {
-    // Step 1: Verify wallet ownership.
+    // Step 1: Verify wallet ownership
     const EXPECTED_WALLET_MESSAGE: &str = "Verify wallet ownership";
     if wallet_message != EXPECTED_WALLET_MESSAGE {
         return Err(AppError::BadRequest(
