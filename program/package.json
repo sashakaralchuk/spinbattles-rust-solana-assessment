@@ -1,0 +1,18 @@
+{
+  "scripts": {
+    "test": "tsx --test tests/*.ts",
+    "lint:fix": "prettier \"**/*.{js,ts}\" -w",
+    "lint": "prettier \"**/*.{js,ts}\" --check"
+  },
+  "devDependencies": {
+    "@coral-xyz/anchor": "^0.29.0",
+    "@noble/curves": "^2.2.0",
+    "@types/bn.js": "^5.2.0",
+    "@types/node": "^20.19.43",
+    "axios": "^1.18.0",
+    "bs58": "^5.0.0",
+    "prettier": "^2.8.8",
+    "tsx": "^4.22.4",
+    "typescript": "^5.9.3"
+  }
+}

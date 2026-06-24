@@ -1,0 +1,13 @@
+target/
+.env
+frontend/.env.local
+*.pem
+test-ledger/
+.anchor/
+backend/target/
+backend/target-review/
+backend/.cargo/config.toml
+node_modules/
+.next/
+frontend/.next/
+*.tsbuildinfo
