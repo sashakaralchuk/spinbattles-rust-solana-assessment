@@ -59,6 +59,93 @@ pub fn is_valid_pubkey(address: &str) -> bool {
 ///
 /// Returns `(lamports_string, ui_string)` e.g. ("1500000000000", "1500.00 SBR")
 pub async fn get_token_balance(address: &str) -> Result<(String, String), AppError> {
-    tracing::debug!("Using mock balance for: {}", address);
+    let rpc_url = std::env::var("SOLANA_RPC_URL").unwrap_or_default();
+    let mint = std::env::var("SBR_TOKEN_MINT").unwrap_or_default();
+
+    if !rpc_url.is_empty() && !mint.is_empty() {
+        match fetch_rpc_token_balance(address, &rpc_url, &mint).await {
+            Ok(result) => {
+                tracing::debug!("RPC balance for {}: {}", address, result.0);
+                return Ok(result);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "RPC token balance fetch failed for {} (falling back to mock): {}",
+                    address,
+                    e
+                );
+            }
+        }
+    } else {
+        tracing::debug!("SOLANA_RPC_URL or SBR_TOKEN_MINT not set — using mock balance for: {}", address);
+    }
+
     Ok(crate::mock_data::get_mock_balance(address))
+}
+
+async fn fetch_rpc_token_balance(
+    address: &str,
+    rpc_url: &str,
+    mint: &str,
+) -> Result<(String, String), anyhow::Error> {
+    use serde_json::{json, Value};
+
+    let client = reqwest::Client::new();
+
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "getTokenAccountsByOwner",
+        "params": [
+            address,
+            { "mint": mint },
+            { "encoding": "jsonParsed" }
+        ]
+    });
+
+    let response: Value = client
+        .post(rpc_url)
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?
+        .json()
+        .await?;
+
+    if let Some(err) = response.get("error") {
+        return Err(anyhow::anyhow!("RPC error: {}", err));
+    }
+
+    let accounts = response
+        .get("result")
+        .and_then(|r| r.get("value"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!("Unexpected RPC response shape"))?;
+
+    if accounts.is_empty() {
+        return Ok(("0".to_string(), "0.00 SBR".to_string()));
+    }
+
+    let token_amount = accounts[0]
+        .get("account")
+        .and_then(|a| a.get("data"))
+        .and_then(|d| d.get("parsed"))
+        .and_then(|p| p.get("info"))
+        .and_then(|i| i.get("tokenAmount"))
+        .ok_or_else(|| anyhow::anyhow!("Could not parse tokenAmount from RPC response"))?;
+
+    let amount_str = token_amount
+        .get("amount")
+        .and_then(|a| a.as_str())
+        .unwrap_or("0")
+        .to_string();
+
+    let ui_amount = token_amount
+        .get("uiAmountString")
+        .and_then(|u| u.as_str())
+        .unwrap_or("0.00");
+
+    let ui_string = format!("{} SBR", ui_amount);
+
+    Ok((amount_str, ui_string))
 }

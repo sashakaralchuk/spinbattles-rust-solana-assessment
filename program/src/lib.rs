@@ -33,16 +33,31 @@ pub mod spinbattles_program {
     ///
     /// Retrieve the correct pubkey from the running backend:
     ///   GET http://localhost:8081/api/rewards/signer-pubkey
-    pub fn initialize(ctx: Context<Initialize>, authorized_signer: Pubkey) -> Result<()> {
+    pub fn initialize(
+        ctx: Context<Initialize>,
+        authorized_signer: Pubkey,
+        expected_mint: Pubkey,
+    ) -> Result<()> {
         require!(
             authorized_signer != Pubkey::default(),
             SpinBattlesError::InvalidSigner
+        );
+
+        // NOTE: fix 1 - validate vault uses the expected mint and is owned by the config PDA.  Without this check an attacker could pass a vault that holds a *different* SPL token (or is owned by a different authority), and subsequent claims would drain that unrelated account instead.
+        require!(
+            ctx.accounts.vault.mint == expected_mint,
+            SpinBattlesError::VaultMintMismatch
+        );
+        require!(
+            ctx.accounts.vault.owner == ctx.accounts.config.key(),
+            SpinBattlesError::VaultOwnerMismatch
         );
 
         let config = &mut ctx.accounts.config;
         config.authority = ctx.accounts.authority.key();
         config.authorized_signer = authorized_signer;
         config.vault = ctx.accounts.vault.key();
+        config.mint = expected_mint;
         config.bump = ctx.bumps.config;
 
         msg!(
@@ -75,6 +90,18 @@ pub mod spinbattles_program {
         let player = ctx.accounts.player.key();
 
         require!(amount > 0, SpinBattlesError::InvalidAmount);
+        // NOTE: fix 2 - cap individual rewards so a misconfigured backend signature (or a compromised backend) cannot drain the entire vault in a single claim.  1 000 000 tokens (with 9 decimals) is a generous ceiling that still prevents catastrophic single-claim losses.
+        const MAX_CLAIM_AMOUNT: u64 = 1_000_000 * 1_000_000_000;
+        require!(
+            amount <= MAX_CLAIM_AMOUNT,
+            SpinBattlesError::AmountExceedsMaxClaim
+        );
+
+        // NOTE: fix 3 - verify the vault holds at least `amount` before signing the transfer.  Without this check the CPI would succeed when the vault is empty (resulting in a confusing SPL error), and a series of concurrent claims could over-draw the vault between the balance check and the transfer.  Anchor's token CPI will still fail at the runtime level, but an explicit check gives a clearer on-chain error.
+        require!(
+            ctx.accounts.vault.amount >= amount,
+            SpinBattlesError::InsufficientVaultBalance
+        );
 
         // Verify the backend authorized this exact claim
         // Message layout: player_pubkey (32) || battle_id_hash (32) || amount LE (8)
@@ -230,11 +257,12 @@ pub struct ProgramConfig {
     pub authority: Pubkey,
     pub authorized_signer: Pubkey,
     pub vault: Pubkey,
+    pub mint: Pubkey,
     pub bump: u8,
 }
 
 impl ProgramConfig {
-    pub const LEN: usize = 32 + 32 + 32 + 1;
+    pub const LEN: usize = 32 + 32 + 32 + 32 + 1;
 }
 
 #[account]
@@ -283,6 +311,18 @@ pub enum SpinBattlesError {
 
     #[msg("Invalid player token account")]
     InvalidPlayerTokenAccount,
+
+    #[msg("Vault mint does not match expected mint")]
+    VaultMintMismatch,
+
+    #[msg("Vault is not owned by the config PDA")]
+    VaultOwnerMismatch,
+
+    #[msg("Claim amount exceeds the maximum allowed per claim")]
+    AmountExceedsMaxClaim,
+
+    #[msg("Vault does not hold enough tokens to cover this claim")]
+    InsufficientVaultBalance,
 }
 
 // ── Crypto helpers ────────────────────────────────────────────────────────────
